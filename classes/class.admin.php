@@ -32,11 +32,6 @@ final class Admin {
 			return;
 		}
 
-		if (isset($_GET['settings-updated'])) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- flag from options.php redirect.
-			wp_cache_delete(Plugin::OPTION, 'options');
-			wp_cache_delete('alloptions', 'options');
-		}
-
 		$config   = new Config();
 		$catalog  = new Catalog();
 		$settings = $config->all();

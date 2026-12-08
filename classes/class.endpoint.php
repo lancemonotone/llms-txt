@@ -20,20 +20,30 @@ if (! defined('ABSPATH')) {
 final class Endpoint {
 
 	public function __construct() {
-		add_action('init', array($this, 'register_rewrite'));
+		add_action('init', array(self::class, 'register_rewrite'));
 		add_filter('query_vars', array($this, 'query_vars'));
-		add_action('template_redirect', array($this, 'maybe_render'));
+		// Serve the exact document path before WordPress adds a trailing slash.
+		add_action('template_redirect', array($this, 'maybe_render'), 9);
 	}
 
 	/**
 	 * Registers the rewrite and flushes permalinks (activation).
 	 */
 	public static function activate(): void {
-		add_rewrite_rule(Plugin::rewrite_regex(), Plugin::rewrite_query(), 'top');
-		flush_rewrite_rules();
+		self::register_rewrite();
+		flush_rewrite_rules(false);
 	}
 
-	public function register_rewrite(): void {
+	public static function deactivate(): void {
+		global $wp_rewrite;
+
+		remove_action('init', array(self::class, 'register_rewrite'));
+		unset($wp_rewrite->extra_rules_top[Plugin::rewrite_regex()]);
+		flush_rewrite_rules(false);
+		delete_transient(Plugin::CACHE_KEY);
+	}
+
+	public static function register_rewrite(): void {
 		add_rewrite_rule(Plugin::rewrite_regex(), Plugin::rewrite_query(), 'top');
 	}
 
