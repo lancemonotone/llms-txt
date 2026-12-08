@@ -25,12 +25,7 @@ final class Catalog {
 	 * @return array<string, string> Slug => label.
 	 */
 	public function post_types(): array {
-		$objects = get_post_types(
-			array(
-				'public' => true,
-			),
-			'objects'
-		);
+		$objects = get_post_types(array(), 'objects');
 
 		$out = array();
 
@@ -58,17 +53,12 @@ final class Catalog {
 	 * @return array<string, string> Slug => label.
 	 */
 	public function taxonomies(): array {
-		$objects = get_taxonomies(
-			array(
-				'public' => true,
-			),
-			'objects'
-		);
+		$objects = get_taxonomies(array(), 'objects');
 
 		$out = array();
 
 		foreach ($objects as $slug => $object) {
-			if (! is_string($slug) || ! $object instanceof \WP_Taxonomy) {
+			if (! is_string($slug) || ! is_taxonomy_viewable($object)) {
 				continue;
 			}
 
@@ -85,7 +75,7 @@ final class Catalog {
 	 * @return array<int, array{title: string, url: string, description: string}>
 	 */
 	public function terms(string $taxonomy): array {
-		if (! taxonomy_exists($taxonomy)) {
+		if (! is_taxonomy_viewable($taxonomy)) {
 			return array();
 		}
 
@@ -135,7 +125,7 @@ final class Catalog {
 			$object = get_post_type_object($post_type);
 		}
 
-		if (! $object instanceof \WP_Post_Type) {
+		if (! $object instanceof \WP_Post_Type || ! is_post_type_viewable($object)) {
 			return '';
 		}
 
@@ -144,7 +134,11 @@ final class Catalog {
 			if ($page_for_posts <= 0) {
 				return '';
 			}
-			$permalink = get_permalink($page_for_posts);
+			$page = get_post($page_for_posts);
+			if (! $page instanceof \WP_Post || ! $this->is_public_post($page)) {
+				return '';
+			}
+			$permalink = get_permalink($page);
 
 			return is_string($permalink) ? $permalink : '';
 		}
@@ -156,6 +150,13 @@ final class Catalog {
 		$link = get_post_type_archive_link($post_type);
 
 		return is_string($link) ? $link : '';
+	}
+
+	/** Whether a post can contribute public document content. */
+	public function is_public_post(\WP_Post $post): bool {
+		return $post->post_status === 'publish'
+			&& $post->post_password === ''
+			&& is_post_type_viewable($post->post_type);
 	}
 
 	/**

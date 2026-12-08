@@ -37,4 +37,4 @@ Hook classes bootstrap themselves (`new ClassName()` at the bottom of the file).
 
 ## License
 
-GPL-2.0-or-later (same as WordPress), unless noted otherwise in file headers.
+[GPL-2.0-or-later](LICENSE) (same as WordPress), unless noted otherwise in file headers.

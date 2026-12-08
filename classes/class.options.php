@@ -47,7 +47,7 @@ final class Options {
 	}
 
 	/**
-	 * Sanitize submitted settings and bust the document cache.
+	 * Sanitize submitted settings.
 	 *
 	 * @param mixed $input Raw form input.
 	 * @return array{configured: int, menu_location: string, post_types: string[], taxonomies: string[], include_sitemap: int}
@@ -65,17 +65,13 @@ final class Options {
 			$menu = '';
 		}
 
-		$clean = array(
+		return array(
 			'configured'      => 1,
 			'menu_location'   => $menu,
 			'post_types'      => $this->allowed_slugs($input['post_types'] ?? null, $catalog->post_types()),
 			'taxonomies'      => $this->allowed_slugs($input['taxonomies'] ?? null, $catalog->taxonomies()),
 			'include_sitemap' => ! empty($input['include_sitemap']) ? 1 : 0,
 		);
-
-		do_action(Plugin::hook('settings_updated'), $clean);
-
-		return $clean;
 	}
 
 	/**

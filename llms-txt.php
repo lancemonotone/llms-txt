@@ -6,6 +6,8 @@
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            Rus Miller
+ * License:           GPL-2.0-or-later
+ * License URI:       https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
  * Text Domain:       llms-txt
  *
  * @package Llms_Txt
@@ -48,7 +50,7 @@ final class Plugin {
 
 	public const GROUP = self::PREFIX;
 
-	public const CACHE_KEY = self::PREFIX . '_body';
+	public const CACHE_KEY = self::PREFIX . '_body_v2';
 
 	public const QUERY_VAR = self::PREFIX;
 
@@ -99,6 +101,6 @@ foreach ( \glob( LLMS_TXT_DIR . 'classes/class.*.php' ) as $filename ) {
 \register_deactivation_hook(
 	__FILE__,
 	static function (): void {
-		\flush_rewrite_rules();
+		Endpoint::deactivate();
 	}
 );

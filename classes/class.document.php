@@ -91,6 +91,7 @@ final class Document {
 	 * @return string
 	 */
 	private function section(string $heading, array $lines): string {
+		$lines = array_filter($lines);
 		if ($lines === array()) {
 			return '';
 		}
@@ -104,7 +105,11 @@ final class Document {
 	 * @return string
 	 */
 	private function link_line(string $title, string $url, string $description = ''): string {
-		$line = '- [' . $this->escape_md($title) . '](' . $url . ')';
+		if ($this->parse_link($url) === null) {
+			return '';
+		}
+		$destination = strtr($url, array(' ' => '%20', '(' => '%28', ')' => '%29', '<' => '%3C', '>' => '%3E'));
+		$line = '- [' . $this->escape_md($title) . '](' . $destination . ')';
 
 		if ($description !== '') {
 			$line .= ': ' . $this->escape_md($description);
@@ -124,21 +129,6 @@ final class Document {
 		$text = is_string($text) ? $text : '';
 
 		return trim(str_replace(array('\\', '[', ']'), array('\\\\', '\[', '\]'), $text));
-	}
-
-	/**
-	 * Plain-text excerpt for a post, if any.
-	 *
-	 * @return string
-	 */
-	private function excerpt(int $post_id): string {
-		$post = get_post($post_id);
-
-		if (! $post instanceof \WP_Post) {
-			return '';
-		}
-
-		return trim(wp_strip_all_tags($post->post_excerpt));
 	}
 
 	/**
@@ -209,13 +199,15 @@ final class Document {
 		$url   = isset($item->url) ? (string) $item->url : '';
 
 		if ($type === 'post_type') {
-			return $this->menu_post((int) $item->object_id, $title);
+			return $this->menu_post($this->post_id($item->object_id ?? null), $title);
 		}
 
 		if ($type === 'post_type_archive') {
 			$post_type = isset($item->object) ? (string) $item->object : '';
-			$link      = $post_type !== '' ? get_post_type_archive_link($post_type) : false;
-
+			$link = $this->catalog->archive_url($post_type);
+			if ($post_type === 'post' && get_option('show_on_front') !== 'page') {
+				$link = get_post_type_archive_link($post_type);
+			}
 			if (! is_string($link) || $link === '') {
 				return null;
 			}
@@ -232,7 +224,10 @@ final class Document {
 
 		if ($type === 'taxonomy') {
 			$taxonomy = isset($item->object) ? (string) $item->object : '';
-			$term     = get_term((int) $item->object_id, $taxonomy);
+			if (! is_taxonomy_viewable($taxonomy)) {
+				return null;
+			}
+			$term = get_term((int) ($item->object_id ?? 0), $taxonomy);
 
 			if (! $term instanceof \WP_Term) {
 				return null;
@@ -251,30 +246,53 @@ final class Document {
 			);
 		}
 
-		if ($url === '') {
+		$parts = $this->parse_link($url);
+		if ($parts === null || ! $this->is_same_host($parts)) {
 			return null;
 		}
 
-		if ($this->is_front_url($url)) {
+		parse_str($parts['query'] ?? '', $query);
+		$direct_post = null;
+		foreach (array('p', 'page_id', 'attachment_id') as $key) {
+			if (array_key_exists($key, $query)) {
+				$direct_post = $this->menu_post($this->post_id($query[$key]), $title);
+				if ($direct_post === null) {
+					return null;
+				}
+			}
+		}
+
+		$named_post = $this->named_post_id($query);
+		if ($named_post !== null) {
+			$direct_post = $this->menu_post($named_post, $title);
+			if ($direct_post === null) {
+				return null;
+			}
+		}
+
+		if ($direct_post === null && $this->is_front_url($parts)) {
+			if (get_option('show_on_front') === 'page' && $this->menu_post((int) get_option('page_on_front'), $title) === null) {
+				return null;
+			}
 			return array(
 				'title'       => $title !== '' ? $title : get_bloginfo('name'),
-				'url'         => home_url('/'),
+				'url'         => $url,
 				'description' => '',
 			);
 		}
 
-		if (! $this->is_same_host($url)) {
-			return null;
+		if ($direct_post !== null) {
+			$direct_post['url'] = $url;
+			return $direct_post;
 		}
 
-		$resolved = url_to_postid($url);
-
+		$resolved = $this->resolve_post($url);
 		if ($resolved > 0) {
 			$row = $this->menu_post($resolved, $title);
-
 			if ($row !== null) {
-				return $row;
+				$row['url'] = $url;
 			}
+			return $row;
 		}
 
 		return array(
@@ -290,15 +308,11 @@ final class Document {
 	 * @return array{title: string, url: string, description: string}|null
 	 */
 	private function menu_post(int $post_id, string $menu_title): ?array {
-		$post = get_post($post_id);
-
-		if (! $post instanceof \WP_Post || $post->post_status !== 'publish') {
+		if ($post_id <= 0) {
 			return null;
 		}
-
-		$object = get_post_type_object($post->post_type);
-
-		if (! $object instanceof \WP_Post_Type || ! $object->public) {
+		$post = get_post($post_id);
+		if (! $post instanceof \WP_Post || ! $this->catalog->is_public_post($post)) {
 			return null;
 		}
 
@@ -311,8 +325,70 @@ final class Document {
 		return array(
 			'title'       => $menu_title !== '' ? $menu_title : $post->post_title,
 			'url'         => $permalink,
-			'description' => $this->excerpt($post->ID),
+			'description' => trim(wp_strip_all_tags($post->post_excerpt)),
 		);
+	}
+
+	/** url_to_postid() strips query parameters other than numeric post IDs. */
+	private function named_post_id(array $query): ?int {
+		$keys = array('name' => 'post', 'pagename' => 'page', 'attachment' => 'attachment');
+		foreach (get_post_types(array(), 'objects') as $type) {
+			if (is_string($type->query_var) && $type->query_var !== '') {
+				$keys[$type->query_var] = $type->name;
+			}
+		}
+		foreach ($keys as $key => $type) {
+			if (! array_key_exists($key, $query)) {
+				continue;
+			}
+			if ($key === 'name' || $key === 'pagename') {
+				$type = $query['post_type'] ?? $type;
+			}
+			if (! is_string($query[$key]) || ! is_string($type) || ! post_type_exists($type)) {
+				return 0;
+			}
+			$post = get_page_by_path($query[$key], OBJECT, array($type));
+			return $post instanceof \WP_Post ? $post->ID : 0;
+		}
+		return null;
+	}
+
+	/** Resolve an unpublished singular target as well, so it cannot become a plain link. */
+	private function resolve_post(string $url): int {
+		$include_unpublished = static function (\WP_Query $query): void {
+			if ($query->is_singular()) {
+				$query->set('post_status', array_values(get_post_stati()));
+			}
+		};
+		add_action('pre_get_posts', $include_unpublished);
+		try {
+			return url_to_postid(explode('#', $url, 2)[0]);
+		} finally {
+			remove_action('pre_get_posts', $include_unpublished);
+		}
+	}
+
+	private function post_id($value): int {
+		if (! is_int($value) && (! is_string($value) || ! preg_match('/^[0-9]+$/D', $value))) {
+			return 0;
+		}
+		$id = (int) $value;
+		return $id > 0 && (string) $id === ltrim((string) $value, '0') ? $id : 0;
+	}
+
+	/** Allow web URLs and relative destinations, without credentials or control characters. */
+	private function parse_link(string $url): ?array {
+		if ($url === '' || trim($url) !== $url || preg_match('/[\x00-\x1f\x7f]/', $url) || strpos($url, '\\') !== false) {
+			return null;
+		}
+		$parts = wp_parse_url($url);
+		if (! is_array($parts) || isset($parts['user']) || isset($parts['pass'])) {
+			return null;
+		}
+		if (isset($parts['scheme']) && (! in_array(strtolower($parts['scheme']), array('http', 'https'), true) || empty($parts['host']))) {
+			return null;
+		}
+		return $parts;
 	}
 
 	/**
@@ -320,8 +396,10 @@ final class Document {
 	 *
 	 * @return bool
 	 */
-	private function is_front_url(string $url): bool {
-		return untrailingslashit($url) === untrailingslashit(home_url('/'));
+	private function is_front_url(array $parts): bool {
+		$path = $parts['path'] ?? (isset($parts['host']) ? '/' : '');
+		$home_path = wp_parse_url(home_url('/'), PHP_URL_PATH);
+		return $path !== '' && untrailingslashit($path) === untrailingslashit((string) $home_path);
 	}
 
 	/**
@@ -329,10 +407,8 @@ final class Document {
 	 *
 	 * @return bool
 	 */
-	private function is_same_host(string $url): bool {
-		$parsed = wp_parse_url($url);
-
-		if (! is_array($parsed) || empty($parsed['host'])) {
+	private function is_same_host(array $parsed): bool {
+		if (empty($parsed['host'])) {
 			return true;
 		}
 
